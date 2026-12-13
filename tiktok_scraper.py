@@ -24,30 +24,59 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
-try:
-    from TikTokApi import TikTokApi
-except ImportError:
-    print("TikTokApi not installed. Run:  pip install TikTokApi")
-    sys.exit(1)
+def _load_tiktok_api():
+    """Import TikTokApi lazily so --help and extract_video work without it."""
+    try:
+        from TikTokApi import TikTokApi
+    except ImportError:
+        print("TikTokApi not installed. Run:  pip install TikTokApi")
+        sys.exit(1)
+    return TikTokApi
+
+
+def _as_dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _created_at(value):
+    """ISO-8601 UTC for a createTime epoch, or None when missing/invalid.
+
+    Previously a missing createTime silently became 1970-01-01, and
+    datetime.utcfromtimestamp() is deprecated since Python 3.12.
+    """
+    try:
+        ts = float(value)
+    except (TypeError, ValueError):
+        return None
+    if ts <= 0:
+        return None
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def extract_video(video) -> dict:
     """Pull all fields we care about from a TikTokApi video object."""
-    v = video.as_dict
+    v = _as_dict(getattr(video, "as_dict", None))
 
-    author = v.get("author", {})
-    stats = v.get("stats", {})
-    author_stats = v.get("authorStats", {})
+    author = _as_dict(v.get("author"))
+    stats = _as_dict(v.get("stats"))
+    author_stats = _as_dict(v.get("authorStats"))
+    video_info = _as_dict(v.get("video"))
+    music = _as_dict(v.get("music"))
+    challenges = v.get("challenges") if isinstance(v.get("challenges"), list) else []
 
     return {
         "id": v.get("id"),
-        "created_at": datetime.utcfromtimestamp(v.get("createTime", 0)).isoformat() + "Z",
+        "created_at": _created_at(v.get("createTime")),
         # caption
         "description": v.get("desc", ""),
-        "hashtags": [tag.get("hashtagName", "") for tag in v.get("challenges", [])],
+        "hashtags": [
+            tag["hashtagName"]
+            for tag in challenges
+            if isinstance(tag, dict) and tag.get("hashtagName")
+        ],
         # engagement
         "views": stats.get("playCount", 0),
         "likes": stats.get("diggCount", 0),
@@ -60,16 +89,16 @@ def extract_video(video) -> dict:
         "author_following": author_stats.get("followingCount", 0),
         "author_verified": author.get("verified", False),
         # video link  (direct download URL, expires after a few hours)
-        "video_url": v.get("video", {}).get("downloadAddr", ""),
-        "cover_url": v.get("video", {}).get("cover", ""),
-        "duration_sec": v.get("video", {}).get("duration", 0),
-        "music_title": v.get("music", {}).get("title", ""),
+        "video_url": video_info.get("downloadAddr", ""),
+        "cover_url": video_info.get("cover", ""),
+        "duration_sec": video_info.get("duration", 0),
+        "music_title": music.get("title", ""),
     }
-
 
 async def scrape(mode: str, query: str, count: int, ms_token, out_path: Path):
     videos_data = []
 
+    TikTokApi = _load_tiktok_api()
     async with TikTokApi() as api:
         # ms_token helps bypass TikTok's bot detection — highly recommended
         await api.create_sessions(
