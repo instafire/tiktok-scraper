@@ -23,6 +23,7 @@ import asyncio
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,7 +96,9 @@ def extract_video(video) -> dict:
         "music_title": music.get("title", ""),
     }
 
-async def scrape(mode: str, query: str, count: int, ms_token, out_path: Path):
+
+async def scrape(mode: str, query: str, count: int, ms_token, out_path: Path,
+                 headless: bool = False):
     videos_data = []
 
     TikTokApi = _load_tiktok_api()
@@ -105,7 +108,7 @@ async def scrape(mode: str, query: str, count: int, ms_token, out_path: Path):
             ms_tokens=[ms_token] if ms_token else [],
             num_sessions=1,
             sleep_after=5,
-            headless=False,
+            headless=headless,
             browser="chromium",
         )
 
@@ -143,11 +146,30 @@ async def scrape(mode: str, query: str, count: int, ms_token, out_path: Path):
     print(f"\nSaved {len(videos_data)} videos → {out_path}")
 
 
+def normalize_query(mode: str, query: str) -> str:
+    """Accept '#cooking' / '@user' as typed; the API wants the bare name."""
+    query = (query or "").strip()
+    if mode == "hashtag":
+        query = query.lstrip("#").strip()
+    elif mode == "user":
+        query = query.lstrip("@").strip()
+    return query
+
+
 def build_output_path(mode: str, query: str) -> Path:
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    slug = query.replace(" ", "_").replace("#", "") if query else "feed"
-    filename = f"tiktok_{mode}_{slug}_{ts}.json"
+    # Query text is user input: keep the slug inside output/. The old
+    # space/#-only replace let '../../etc/passwd' escape the directory.
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", query or "").strip("._-")[:60].strip("._-")
+    filename = f"tiktok_{mode}_{slug or 'feed'}_{ts}.json"
     return Path(__file__).parent / "output" / filename
+
+
+def positive_int(value: str) -> int:
+    count = int(value)
+    if count <= 0:
+        raise argparse.ArgumentTypeError("--count must be a positive integer")
+    return count
 
 
 def main():
@@ -156,14 +178,18 @@ def main():
                         required=True)
     parser.add_argument("--query", default="",
                         help="Hashtag name, username, or search term (not needed for trending)")
-    parser.add_argument("--count", type=int, default=30,
+    parser.add_argument("--count", type=positive_int, default=30,
                         help="Number of videos to fetch (default: 30)")
     parser.add_argument("--ms-token", default=os.environ.get("TIKTOK_MS_TOKEN"),
                         help="TikTok msToken cookie value (or set TIKTOK_MS_TOKEN env var)")
+    parser.add_argument("--headless", action="store_true",
+                        help="Run Chromium headless (servers/CI with no display; "
+                             "headed is the default, less bot detection)")
     parser.add_argument("--out", default=None,
                         help="Output JSON file path (default: auto-named in ./output/)")
     args = parser.parse_args()
 
+    args.query = normalize_query(args.mode, args.query)
     if args.mode in ("hashtag", "user", "search") and not args.query:
         parser.error(f"--query is required for mode '{args.mode}'")
 
@@ -173,7 +199,8 @@ def main():
         print("Warning: no msToken provided. TikTok may block requests.")
         print("See the top of this file for how to get one.\n")
 
-    asyncio.run(scrape(args.mode, args.query, args.count, args.ms_token, out_path))
+    asyncio.run(scrape(args.mode, args.query, args.count, args.ms_token, out_path,
+                       headless=args.headless))
 
 
 if __name__ == "__main__":
