@@ -34,6 +34,10 @@ python tiktok_scraper.py --mode trending --count 20
 python tiktok_scraper.py --mode search --query "pasta recipe" --count 40
 ```
 
+`#` / `@` prefixes on hashtag/user queries are optional. On a server or in
+CI (no display), add `--headless`; headed Chromium is the default because it
+trips TikTok's bot detection less.
+
 Output is saved to `./output/tiktok_<mode>_<query>_<timestamp>.json`.
 
 ## Getting an msToken (recommended)
