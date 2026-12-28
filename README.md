@@ -14,9 +14,15 @@ A Python scraper for pulling public TikTok video data using the unofficial [TikT
 **Requirements:** Python 3.9+
 
 ```bash
-pip install TikTokApi
+pip install -r requirements.txt
 playwright install chromium
 ```
+
+`requirements.txt` pins TikTokApi (currently `TikTokApi==7.3.6`, the
+latest stable on PyPI as of 2026-12-28; the scraper's API usage —
+`create_sessions`, `hashtag/user/trending/search` video iterators —
+matches the v7 API). TikTok breaks this library regularly, so upgrade
+the pin deliberately and re-run the tests after changing it.
 
 ## Usage
 
@@ -75,6 +81,7 @@ Each video in the JSON includes:
 | `author_username` | TikTok handle |
 | `author_nickname` | Display name |
 | `author_followers` | Follower count |
+| `author_following` | Following count |
 | `author_verified` | Verified status |
 | `video_url` | Direct download URL (expires) |
 | `cover_url` | Thumbnail URL |
