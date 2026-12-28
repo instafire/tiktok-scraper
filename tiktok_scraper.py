@@ -97,52 +97,96 @@ def extract_video(video) -> dict:
     }
 
 
+class EmptyResultError(RuntimeError):
+    """Scrape finished with zero videos — almost always a block, not
+    a genuinely empty feed. Raised instead of writing [] and exiting 0."""
+
+
+def dedupe_videos(videos):
+    """Drop later repeats of the same video id, keeping first-seen order.
+    Videos without an id cannot be deduped and are always kept."""
+    seen = set()
+    out = []
+    for video in videos:
+        vid = video.get("id") if isinstance(video, dict) else None
+        if vid:
+            if vid in seen:
+                continue
+            seen.add(vid)
+        out.append(video)
+    return out
+
+
+def write_output(videos, out_path: Path):
+    """Write videos as JSON atomically: dump to a temp file in the same
+    directory, then os.replace() it over the target, so a crash mid-dump
+    can never leave a truncated JSON file behind."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(videos, f, indent=2, ensure_ascii=False)
+    os.replace(tmp_path, out_path)
+
+
+async def _collect(api, mode: str, query: str, count: int, videos_data: list):
+    """Append extracted videos for one mode into videos_data (in place,
+    so a caller can partial-save whatever was collected before an error)."""
+    if mode == "hashtag":
+        print(f"Scraping hashtag: #{query}")
+        source = api.hashtag(name=query).videos(count=count)
+    elif mode == "user":
+        print(f"Scraping user: @{query}")
+        source = api.user(username=query).videos(count=count)
+    elif mode == "trending":
+        print("Scraping trending / For You feed")
+        source = api.trending.videos(count=count)
+    elif mode == "search":
+        print(f"Scraping search: '{query}'")
+        source = api.search.videos(query, count=count)
+    else:  # argparse restricts mode; defensive only
+        raise ValueError(f"unknown mode: {mode}")
+    async for video in source:
+        videos_data.append(extract_video(video))
+        print(f"  [{len(videos_data)}/{count}] {getattr(video, 'id', '?')}")
+
+
 async def scrape(mode: str, query: str, count: int, ms_token, out_path: Path,
                  headless: bool = False):
     videos_data = []
 
     TikTokApi = _load_tiktok_api()
-    async with TikTokApi() as api:
-        # ms_token helps bypass TikTok's bot detection — highly recommended
-        await api.create_sessions(
-            ms_tokens=[ms_token] if ms_token else [],
-            num_sessions=1,
-            sleep_after=5,
-            headless=headless,
-            browser="chromium",
+    try:
+        async with TikTokApi() as api:
+            # ms_token helps bypass TikTok's bot detection — highly recommended
+            await api.create_sessions(
+                ms_tokens=[ms_token] if ms_token else [],
+                num_sessions=1,
+                sleep_after=5,
+                headless=headless,
+                browser="chromium",
+            )
+            await _collect(api, mode, query, count, videos_data)
+    except Exception:
+        # Partial save: a mid-scrape failure (block, timeout, one malformed
+        # video) must not discard everything collected so far. Write what
+        # we have, then re-raise so the exit code still signals failure.
+        partial = dedupe_videos(videos_data)
+        if partial:
+            write_output(partial, out_path)
+            print(f"\nScrape failed part-way — saved {len(partial)} videos "
+                  f"collected so far → {out_path}", file=sys.stderr)
+        raise
+
+    videos_data = dedupe_videos(videos_data)
+    if not videos_data:
+        raise EmptyResultError(
+            f"No videos returned for mode '{mode}'"
+            + (f" query '{query}'" if query else "")
+            + " — TikTok likely blocked the scrape (try a fresh msToken) "
+              "or the query genuinely has no videos. Nothing was written."
         )
 
-        if mode == "hashtag":
-            print(f"Scraping hashtag: #{query}")
-            tag = api.hashtag(name=query)
-            async for video in tag.videos(count=count):
-                videos_data.append(extract_video(video))
-                print(f"  [{len(videos_data)}/{count}] {video.id}")
-
-        elif mode == "user":
-            print(f"Scraping user: @{query}")
-            user = api.user(username=query)
-            async for video in user.videos(count=count):
-                videos_data.append(extract_video(video))
-                print(f"  [{len(videos_data)}/{count}] {video.id}")
-
-        elif mode == "trending":
-            print("Scraping trending / For You feed")
-            async for video in api.trending.videos(count=count):
-                videos_data.append(extract_video(video))
-                print(f"  [{len(videos_data)}/{count}] {video.id}")
-
-        elif mode == "search":
-            print(f"Scraping search: '{query}'")
-            async for video in api.search.videos(query, count=count):
-                videos_data.append(extract_video(video))
-                print(f"  [{len(videos_data)}/{count}] {video.id}")
-
-    # write output
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(videos_data, f, indent=2, ensure_ascii=False)
-
+    write_output(videos_data, out_path)
     print(f"\nSaved {len(videos_data)} videos → {out_path}")
 
 
@@ -199,8 +243,12 @@ def main():
         print("Warning: no msToken provided. TikTok may block requests.")
         print("See the top of this file for how to get one.\n")
 
-    asyncio.run(scrape(args.mode, args.query, args.count, args.ms_token, out_path,
-                       headless=args.headless))
+    try:
+        asyncio.run(scrape(args.mode, args.query, args.count, args.ms_token, out_path,
+                           headless=args.headless))
+    except EmptyResultError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
